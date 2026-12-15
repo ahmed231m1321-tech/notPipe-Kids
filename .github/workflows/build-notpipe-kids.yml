@@ -1,0 +1,178 @@
+name: Build notPipe Kids Arabic APK
+on:
+  workflow_dispatch:
+    inputs:
+      shfa:
+        description: 'Shfa Arabic search'
+        required: true
+        default: 'شفا للأطفال بالعربي'
+      vlad:
+        description: 'Vlad and Niki Arabic search'
+        required: true
+        default: 'فلاد ونيكي بالعربي'
+      letters:
+        description: 'Arabic alphabet search'
+        required: true
+        default: 'تعليم الحروف العربية للأطفال'
+      numbers:
+        description: 'Arabic numbers search'
+        required: true
+        default: 'تعليم الأرقام للأطفال بالعربي'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out original notPipe 0.3.0
+        uses: actions/checkout@v4
+        with:
+          repository: gohoski/notPipe
+          ref: v0.3.0
+          persist-credentials: false
+      - name: Patch startup and use separate application ID
+        env:
+          QUERY_SHFA: ${{ inputs.shfa }}
+          QUERY_VLAD: ${{ inputs.vlad }}
+          QUERY_LETTERS: ${{ inputs.letters }}
+          QUERY_NUMBERS: ${{ inputs.numbers }}
+        run: |
+          python3 - <<'PY'
+          import os, json
+          from pathlib import Path
+          def replace_once(s, old, new):
+              if s.count(old) != 1:
+                  raise RuntimeError('Unexpected source; patch stopped: ' + old[:100])
+              return s.replace(old, new, 1)
+          p = Path('app/src/main/java/io/github/gohoski/notpipe/MainActivity.java')
+          s = p.read_text(encoding='utf-8')
+          queries = [os.environ[k].strip() for k in ('QUERY_SHFA', 'QUERY_VLAD', 'QUERY_LETTERS', 'QUERY_NUMBERS')]
+          if not all(queries):
+              raise RuntimeError('Search queries cannot be empty')
+          literal = json.dumps('فيديوهات الأطفال بالعربي', ensure_ascii=True)
+          literals = ', '.join(json.dumps(q, ensure_ascii=True) for q in queries)
+          anchor = '    private boolean isSearchMode = false;'
+          s = replace_once(s, anchor, '    private static final String DEFAULT_QUERY = ' + literal + ';\n' +
+                           '    private static final String[] HOME_QUERIES = new String[] {' + literals + '};\n' + anchor)
+          anchor = '        searchQuery.dismissDropDown();\n        searchQuery.addTextChangedListener'
+          s = replace_once(s, anchor, '        if (retained == null && savedInstanceState == null) {\n            isSearchMode = true;\n            searchQuery.setText(DEFAULT_QUERY);\n        }\n' + anchor)
+          # Keep the existing update/search flow, including onInstancesUpdated().
+          # Back from another search returns to the configured home search.
+          # Back from the home search exits the app instead of loading Popular.
+          old = '                isSearchMode = false;\n                searchQuery.setText("");'
+          new = ('                if (DEFAULT_QUERY.equals(searchQuery.getText().toString().trim())) {\n'
+                 '                    finish();\n                    return true;\n                }\n'
+                 '                isSearchMode = true;\n                searchQuery.setText(DEFAULT_QUERY);\n'
+                 '                searchQuery.dismissDropDown();\n                autoCompleteAdapter.setSearchActive(true);')
+          s = replace_once(s, old, new)
+          old = '                Toast.makeText(this, R.string.confirm_exit, Toast.LENGTH_SHORT).show();\n                new PopularTask().execute();'
+          s = replace_once(s, old, '                new SearchTask().execute(DEFAULT_QUERY);')
+          # Use separate Arabic queries, deduplicate, and interleave results.
+          # Keep the original search path for ordinary manual searches.
+          anchor = '                    result.videos = metadata.search(params[0]);'
+          s = replace_once(s, anchor, '                    result.videos = DEFAULT_QUERY.equals(params[0]) ? searchKidsHome() : metadata.search(params[0]);')
+          anchor = '    private class SearchTask extends AsyncTask<String, Void, SearchResult> {'
+          helper = r"""
+              private boolean isArabicTitle(String title) {
+                  if (title == null) return false;
+                  int arabic = 0, other = 0;
+                  for (int i = 0; i < title.length(); i++) {
+                      char c = title.charAt(i);
+                      if (!Character.isLetter(c)) continue;
+                      if ((c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F)
+                              || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF)
+                              || (c >= 0xFE70 && c <= 0xFEFF)) arabic++;
+                      else other++;
+                  }
+                  return arabic >= 3 && arabic >= other;
+              }
+
+              private List<VideoInfo> searchKidsHome() throws Exception {
+                  List<List<VideoInfo>> groups = new java.util.ArrayList<List<VideoInfo>>();
+                  java.util.Set<String> seen = new java.util.HashSet<String>();
+                  Exception lastError = null;
+                  int successfulQueries = 0;
+                  for (String query : HOME_QUERIES) {
+                      List<VideoInfo> selected = new java.util.ArrayList<VideoInfo>();
+                      try {
+                          List<VideoInfo> found = metadata.search(query);
+                          successfulQueries++;
+                          if (found != null) {
+                              for (VideoInfo video : found) {
+                                  if (video != null && video.id != null && isArabicTitle(video.title)
+                                          && seen.add(video.id)) {
+                                      selected.add(video);
+                                      if (selected.size() >= 8) break;
+                                  }
+                              }
+                          }
+                      } catch (Exception e) {
+                          lastError = e;
+                      }
+                      groups.add(selected);
+                  }
+                  if (successfulQueries == 0 && lastError != null) throw lastError;
+                  List<VideoInfo> merged = new java.util.ArrayList<VideoInfo>();
+                  for (int i = 0; i < 8; i++) {
+                      for (List<VideoInfo> group : groups) {
+                          if (i < group.size()) merged.add(group.get(i));
+                      }
+                  }
+                  return merged;
+              }
+          """
+          s = replace_once(s, anchor, helper + '\n' + anchor)
+          p.write_text(s, encoding='utf-8')
+          p = Path('app/build.gradle')
+          s = p.read_text(encoding='utf-8')
+          s = replace_once(s, 'applicationId "io.github.gohoski.notpipe"', 'applicationId "io.github.gohoski.notpipe.kids"')
+          p.write_text(s, encoding='utf-8')
+          p = Path('app/src/main/AndroidManifest.xml')
+          s = p.read_text(encoding='utf-8')
+          if 'android:label="@string/app_name"' not in s:
+              raise RuntimeError('App label not found')
+          p.write_text(s.replace('android:label="@string/app_name"', 'android:label="notPipe Kids Arabic"'), encoding='utf-8')
+          PY
+      - name: Set up Java 17 for Android SDK manager
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK 25
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-25" "build-tools;25.0.0"
+      - name: Set up Java 8 for legacy Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Apply upstream CI build compatibility changes
+        run: |
+          cat > build.gradle <<'GRADLE'
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies { classpath 'com.android.tools.build:gradle:3.1.4' }
+          }
+          allprojects { repositories { google(); mavenCentral() } }
+          task clean(type: Delete) { delete rootProject.buildDir }
+          GRADLE
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('gradle/wrapper/gradle-wrapper.properties')
+          s = p.read_text()
+          lines = ['distributionUrl=https\\://services.gradle.org/distributions/gradle-4.6-all.zip' if line.startswith('distributionUrl=') else line for line in s.splitlines()]
+          p.write_text('\n'.join(lines) + '\n')
+          PY
+          chmod +x gradlew
+      - name: Build signed debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Prepare APK
+        run: |
+          apk=$(find app/build/outputs/apk -name '*.apk' | head -n 1)
+          test -n "$apk"
+          cp "$apk" notPipe-Kids-Arabic-0.3.0.apk
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: notPipe-Kids-Arabic-APK
+          path: notPipe-Kids-Arabic-0.3.0.apk
