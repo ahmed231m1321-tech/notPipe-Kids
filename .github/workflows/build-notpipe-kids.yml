@@ -36,12 +36,20 @@ jobs:
           QUERY_NUMBERS: ${{ inputs.numbers }}
         run: |
           python3 - <<'PY'
-          import os, json
+          import os, json, re
           from pathlib import Path
           def replace_once(s, old, new):
-              if s.count(old) != 1:
-                  raise RuntimeError('Unexpected source; patch stopped: ' + old[:100])
-              return s.replace(old, new, 1)
+              if s.count(old) == 1:
+                  return s.replace(old, new, 1)
+              # Accept different indentation and blank lines in the tagged source.
+              pattern = r'\s+'.join(re.escape(x) for x in re.split(r'\s+', old.strip()))
+              if old.startswith(' '):
+                  pattern = r'(?m)^[ \t]*' + pattern
+              matches = list(re.finditer(pattern, s))
+              if len(matches) != 1:
+                  raise RuntimeError('Unexpected source (' + str(len(matches)) + ' matches): ' + old[:100])
+              m = matches[0]
+              return s[:m.start()] + new + s[m.end():]
           p = Path('app/src/main/java/io/github/gohoski/notpipe/MainActivity.java')
           s = p.read_text(encoding='utf-8')
           queries = [os.environ[k].strip() for k in ('QUERY_SHFA', 'QUERY_VLAD', 'QUERY_LETTERS', 'QUERY_NUMBERS')]
@@ -52,7 +60,7 @@ jobs:
           anchor = '    private boolean isSearchMode = false;'
           s = replace_once(s, anchor, '    private static final String DEFAULT_QUERY = ' + literal + ';\n' +
                            '    private static final String[] HOME_QUERIES = new String[] {' + literals + '};\n' + anchor)
-          anchor = '        searchQuery.dismissDropDown();\n        searchQuery.addTextChangedListener'
+          anchor = '        searchQuery.addTextChangedListener'
           s = replace_once(s, anchor, '        if (retained == null && savedInstanceState == null) {\n            isSearchMode = true;\n            searchQuery.setText(DEFAULT_QUERY);\n        }\n' + anchor)
           # Keep the existing update/search flow, including onInstancesUpdated().
           # Back from another search returns to the configured home search.
@@ -124,12 +132,14 @@ jobs:
           p = Path('app/build.gradle')
           s = p.read_text(encoding='utf-8')
           s = replace_once(s, 'applicationId "io.github.gohoski.notpipe"', 'applicationId "io.github.gohoski.notpipe.kids"')
+          s = replace_once(s, 'buildToolsVersion "25.0.0"', 'buildToolsVersion "27.0.3"')
           p.write_text(s, encoding='utf-8')
           p = Path('app/src/main/AndroidManifest.xml')
           s = p.read_text(encoding='utf-8')
           if 'android:label="@string/app_name"' not in s:
               raise RuntimeError('App label not found')
           p.write_text(s.replace('android:label="@string/app_name"', 'android:label="notPipe Kids Arabic"'), encoding='utf-8')
+          print('Kids Arabic source patch applied successfully')
           PY
       - name: Set up Java 17 for Android SDK manager
         uses: actions/setup-java@v4
@@ -140,7 +150,7 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-25" "build-tools;25.0.0"
+          "$SDKMANAGER" "platforms;android-25" "build-tools;27.0.3"
       - name: Set up Java 8 for legacy Gradle
         uses: actions/setup-java@v4
         with:
